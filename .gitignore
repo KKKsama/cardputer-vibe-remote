@@ -1,0 +1,34 @@
+# 运行时密钥与本地配置（切勿提交到公开仓库）
+config.json
+config_win.json
+*.bak
+*.tmp
+
+# 虚拟环境与便携 Python
+.venv/
+.pyembed/
+.deps/
+__pycache__/
+*.pyc
+*.pyo
+
+# 离线语音模型与临时下载
+models/
+*.tar.bz2
+*.part
+pyembed.zip
+get-pip.py
+
+# 运行日志与本地备份
+*.log
+*.log.*
+backups/
+build/
+
+# 本地开发备忘（含个人设备 IP）
+PROJECT_CONTEXT.md
+REVIEW_BRIEF.md
+
+# 系统垃圾文件
+.DS_Store
+Thumbs.db
