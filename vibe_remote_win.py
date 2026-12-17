@@ -1310,8 +1310,8 @@ const SEMANTIC_KEYS = {
   undo:        { name: '撤销',       win: 'Ctrl + Z',        mac: 'Cmd + Z' },
   redo:        { name: '重做',       win: 'Ctrl + Y',        mac: 'Cmd + Shift + Z' },
   focus_ai:    { name: '聚焦AI对话', win: 'Ctrl + L',        mac: 'Cmd + L' },
-  ai_approve:  { name: 'AI同意审核', win: '终端↵ / Ctrl+↵',  mac: '智能点确认/Cmd+↵' },
-  ai_reject:   { name: 'AI拒绝审核', win: 'Esc 拒绝取消',    mac: '智能点拒绝/Esc' },
+  ai_approve:  { name: 'AI同意审核', win: '智能点确认/Ctrl+↵', mac: '智能点确认/Cmd+↵' },
+  ai_reject:   { name: 'AI拒绝审核', win: '智能点拒绝/Esc',  mac: '智能点拒绝/Esc' },
   interrupt:   { name: '终端中断',   win: 'Ctrl + C',        mac: 'Ctrl + C' },
   close_tab:   { name: '关闭标签',   win: 'Ctrl + W',        mac: 'Cmd + W' },
   new_tab:     { name: '新建标签',   win: 'Ctrl + T',        mac: 'Cmd + T' },
@@ -1339,7 +1339,7 @@ const SYSTEM_KEYS = {
   E:     { tag: '回车',   title: 'E · 切换自动回车发送',   desc: '在「识别后自动回车」与「手动 OK 确认」间切换' },
   R:     { tag: '清草稿', title: 'R · 清空掌机本地草稿',   desc: '仅清空掌机预览草稿，防误删电脑内容' },
   T:     { tag: '上个App',title: 'T · 切换上一个应用',     desc: '发送 cmd_tab → Windows 映射为 Alt + Tab' },
-  Y:     { tag: '同意',   title: 'Y · AI 审核一键同意',    desc: '终端发 Enter，IDE / 桌面 AI 发 Ctrl + Enter 快速同意审核' },
+  Y:     { tag: '同意',   title: 'Y · AI 审核一键同意',    desc: '自动点击当前 AI 审核确认按钮（终端发 Enter，IDE 无按钮时兜底 Ctrl+Enter）' },
   U:     { tag: '撤销',   title: 'U · 撤销 (Ctrl+Z)',      desc: '快速撤回刚粘贴的语音文字' },
   A:     { tag: '静音',   title: 'A · 系统静音切换',       desc: '发送 VK_VOLUME_MUTE' },
   S:     { tag: '音-',    title: 'S · 音量减小',           desc: '发送 VK_VOLUME_DOWN' },
@@ -1354,7 +1354,7 @@ const SYSTEM_KEYS = {
   X:     { tag: '↓',      title: 'X · 方向 ↓',             desc: '发送 VK_DOWN' },
   C:     { tag: '→',      title: 'C · 方向 →',             desc: '发送 VK_RIGHT' },
   V:     { tag: '实时麦', title: 'V · 实时麦克风流',       desc: '配合 VB-Cable 实时无线开麦' },
-  N:     { tag: '拒绝',   title: 'N · AI 审核一键拒绝',    desc: '发送 Esc 拒绝或取消当前 AI 审核弹窗' },
+  N:     { tag: '拒绝',   title: 'N · AI 审核一键拒绝',    desc: '自动点击当前 AI 审核拒绝/取消按钮（兜底发送 Esc）' },
   M:     { tag: '切ASR',  title: 'M · 切换离线 / 云端语音',desc: '在本机 SenseVoice 与云端硅基流动 ASR 间切换' },
   SPACE: { tag: '对讲',   title: 'Space · 按住对讲说话',   desc: '按住说话、松手识别粘贴上屏' }
 };
@@ -2686,9 +2686,122 @@ _WIN_TERMINAL_APPS = {
     "wezterm-gui", "alacritty", "mintty", "conhost", "tabby", "hyper",
 }
 
+_WIN_UIA_REVIEW_PS = r"""
+$Mode = $env:VIBE_REVIEW_MODE
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class WinFg {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
+$hwnd = [WinFg]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) { exit 0 }
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+if ($null -eq $root) { exit 0 }
+$wname = [string]$root.Current.Name
+if ($wname -like '*Cardputer Vibe Remote*') { exit 0 }
+
+# 若当前焦点在 IDE 内置终端（VS Code / Cursor / Antigravity），直接返回 __TERMINAL__
+$foc = [System.Windows.Automation.AutomationElement]::FocusedElement
+if ($null -ne $foc) {
+  $fn = ([string]$foc.Current.Name + ' ' + [string]$foc.Current.HelpText).ToLower()
+  if ($fn -match 'terminal|xterm|终端') {
+    Write-Output '__TERMINAL__'
+    exit 0
+  }
+}
+
+$deny = @('always','auto','forever','never','delete','remove','trash','close','quit','exit','settings','preferences','install','update','running','loading','processing','pending','waiting','始终','总是','永久','自动','删除','移除','关闭','退出','设置','运行中','正在','加载中','等待')
+$tiersApprove = @(
+  @{ s=100; w=@('submit','提交','allow once','allow this','allow this command','allow for this chat','approve once','yes, proceed','allow','approve','proceed','run command','run','是，仅允许本次','允许一次','允许本次','仅允许','仅此一次','允许此命令','允许运行','允许','同意','批准','运行命令','运行','执行') },
+  @{ s=85;  w=@('accept all','accept changes','accept','keep all','keep','apply','confirm','全部接受','接受','保留','应用','确认') },
+  @{ s=70;  w=@('continue','yes','ok','继续','确定') }
+)
+$tiersReject = @(
+  @{ s=100; w=@('reject all','reject','deny','decline','disallow',"don't allow",'do not allow','全部拒绝','拒绝此命令','拒绝','不允许','不同意') },
+  @{ s=95;  w=@('skip','跳过') },
+  @{ s=85;  w=@('discard','cancel','no','放弃','取消','否') }
+)
+$tiers = if ($Mode -eq 'approve') { $tiersApprove } else { $tiersReject }
+
+$cond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::Button
+)
+$btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+$bestEl = $null
+$bestScore = 0
+$bestLabel = ''
+
+for ($i = $btns.Count - 1; $i -ge 0; $i--) {
+  $el = $btns[$i]
+  if (-not $el.Current.IsEnabled -or $el.Current.IsOffscreen) { continue }
+  $raw = [string]$el.Current.Name
+  if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+  $norm = $raw -replace '^\s*(?:[\(\[]?\d+[\)\]\.、:\-\s]+)', ''
+  $norm = $norm -replace '[\(\[（【][^)\]）】]{1,20}[\)\]）】]|[⌘⌥⌃⇧⏎↩↵⌅]+|\b(?:cmd|ctrl|alt|opt|shift|enter|return|esc)\b', ' '
+  $norm = ($norm -replace '\s+', ' ').Trim().ToLower()
+  if ([string]::IsNullOrWhiteSpace($norm) -or $norm.Length -gt 36) { continue }
+  $blocked = $false
+  foreach ($b in $deny) { if ($norm.Contains($b)) { $blocked = $true; break } }
+  if ($blocked) { continue }
+
+  $sc = 0
+  foreach ($t in $tiers) {
+    foreach ($w in $t.w) {
+      if ($norm -eq $w) { $sc = $t.s + 10; break }
+      if (($w -match '^[a-z0-9 ,''\-]+$') -and $norm.StartsWith($w + ' ')) { $sc = $t.s; break }
+    }
+    if ($sc -gt 0) { break }
+  }
+  if ($sc -gt $bestScore) {
+    $bestScore = $sc
+    $bestEl = $el
+    $bestLabel = ($raw -replace '\s+', ' ').Trim()
+    if ($bestScore -ge 110) { break }
+  }
+}
+
+if ($null -ne $bestEl) {
+  $pat = $null
+  if ($bestEl.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {
+    $pat.Invoke()
+    $short = if ($bestLabel.Length -gt 16) { $bestLabel.Substring(0, 16) } else { $bestLabel }
+    Write-Output ('__CLICKED__:' + $short)
+  }
+}
+"""
+
+
+def _win_uia_click_review_button(approve: bool) -> tuple:
+    """零依赖调用 Windows 原生 UIAutomationClient 查找并点击前台窗口中的 AI 审核按钮（隐藏窗口运行，限时 1.6s）。"""
+    try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        env = dict(os.environ)
+        env["VIBE_REVIEW_MODE"] = "approve" if approve else "reject"
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", _WIN_UIA_REVIEW_PS],
+            capture_output=True, text=True, timeout=1.6, creationflags=flags, env=env,
+        )
+        out = (proc.stdout or "").strip()
+        if out == "__TERMINAL__":
+            return "terminal", ""
+        if out.startswith("__CLICKED__:"):
+            return "clicked", out.split(":", 1)[1].strip()
+    except Exception:
+        pass
+    return "none", ""
+
 
 def ai_review_action(approve: bool) -> tuple:
-    """Windows 端一键同意 / 拒绝 AI 审核：终端发 Enter/Esc；IDE 发 Ctrl+Enter / Esc。"""
+    """Windows 端一键同意 / 拒绝 AI 审核：
+    - 独立终端 / IDE 内置终端：发 Enter / Esc；
+    - IDE / 桌面 AI（Antigravity / Cursor / VS Code / Windsurf / Claude 等）：优先原生 UIA 点击审核按钮，未命中兜底 Ctrl+Enter / Esc。
+    """
     front = (get_frontmost_app() or "").strip().lower()
     if front.endswith(".exe"):
         front = front[:-4]
@@ -2698,6 +2811,17 @@ def ai_review_action(approve: bool) -> tuple:
             return (True, "终端确认 (Enter)") if ok else (False, msg)
         ok, msg = send_vk(VK_ESCAPE)
         return (True, "终端取消 (Esc)") if ok else (False, msg)
+
+    status, label = _win_uia_click_review_button(approve)
+    if status == "terminal":
+        if approve:
+            ok, msg = send_vk(VK_RETURN)
+            return (True, "终端确认 (Enter)") if ok else (False, msg)
+        ok, msg = send_vk(VK_ESCAPE)
+        return (True, "终端取消 (Esc)") if ok else (False, msg)
+    if status == "clicked" and label:
+        return True, f"已点击: {label}"
+
     if approve:
         ok, msg = send_vk(VK_RETURN, VK_CONTROL)
         return (True, "已发 Ctrl+Enter") if ok else (False, msg)
