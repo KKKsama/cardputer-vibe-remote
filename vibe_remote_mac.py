@@ -3376,7 +3376,7 @@ def main():
     start_udp_discovery(cfg)
     port = int(cfg.get("port", 18790))
     server = ThreadingHTTPServer(("0.0.0.0", port), make_handler(cfg))
-    _LOG.info("Cardputer Vibe Remote v1.1 listening on 0.0.0.0:%d (host_id=%s)", port, cfg["host_id"])
+    _LOG.info("Cardputer Vibe Remote v1.2.0 listening on 0.0.0.0:%d (host_id=%s)", port, cfg["host_id"])
     server.serve_forever()
 
 
