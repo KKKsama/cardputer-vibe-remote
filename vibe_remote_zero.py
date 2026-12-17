@@ -3873,6 +3873,14 @@ class VibeRemoteApp:
                         self.render()
                     elif code == ecodes.KEY_U:
                         self.send_action_async({"type": "key", "key": "undo"}, "已撤销 (Cmd+Z)")
+                    elif code == ecodes.KEY_Y:
+                        self.status_msg = "AI审核 → 正在确认..."
+                        self.render()
+                        self.send_action_async({"type": "key", "key": "ai_approve"}, "已同意 AI 审核")
+                    elif code == ecodes.KEY_N:
+                        self.status_msg = "AI审核 → 正在拒绝..."
+                        self.render()
+                        self.send_action_async({"type": "key", "key": "ai_reject"}, "已拒绝 AI 审核")
                     elif code == ecodes.KEY_T:
                         self.send_action_async({"type": "key", "key": "cmd_tab"}, "已切换上一个应用")
                     elif code == ecodes.KEY_H:

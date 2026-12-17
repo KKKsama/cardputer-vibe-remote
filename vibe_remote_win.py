@@ -1310,6 +1310,8 @@ const SEMANTIC_KEYS = {
   undo:        { name: '撤销',       win: 'Ctrl + Z',        mac: 'Cmd + Z' },
   redo:        { name: '重做',       win: 'Ctrl + Y',        mac: 'Cmd + Shift + Z' },
   focus_ai:    { name: '聚焦AI对话', win: 'Ctrl + L',        mac: 'Cmd + L' },
+  ai_approve:  { name: 'AI同意审核', win: '终端↵ / Ctrl+↵',  mac: '智能点确认/Cmd+↵' },
+  ai_reject:   { name: 'AI拒绝审核', win: 'Esc 拒绝取消',    mac: '智能点拒绝/Esc' },
   interrupt:   { name: '终端中断',   win: 'Ctrl + C',        mac: 'Ctrl + C' },
   close_tab:   { name: '关闭标签',   win: 'Ctrl + W',        mac: 'Cmd + W' },
   new_tab:     { name: '新建标签',   win: 'Ctrl + T',        mac: 'Cmd + T' },
@@ -1337,6 +1339,7 @@ const SYSTEM_KEYS = {
   E:     { tag: '回车',   title: 'E · 切换自动回车发送',   desc: '在「识别后自动回车」与「手动 OK 确认」间切换' },
   R:     { tag: '清草稿', title: 'R · 清空掌机本地草稿',   desc: '仅清空掌机预览草稿，防误删电脑内容' },
   T:     { tag: '上个App',title: 'T · 切换上一个应用',     desc: '发送 cmd_tab → Windows 映射为 Alt + Tab' },
+  Y:     { tag: '同意',   title: 'Y · AI 审核一键同意',    desc: '终端发 Enter，IDE / 桌面 AI 发 Ctrl + Enter 快速同意审核' },
   U:     { tag: '撤销',   title: 'U · 撤销 (Ctrl+Z)',      desc: '快速撤回刚粘贴的语音文字' },
   A:     { tag: '静音',   title: 'A · 系统静音切换',       desc: '发送 VK_VOLUME_MUTE' },
   S:     { tag: '音-',    title: 'S · 音量减小',           desc: '发送 VK_VOLUME_DOWN' },
@@ -1351,6 +1354,7 @@ const SYSTEM_KEYS = {
   X:     { tag: '↓',      title: 'X · 方向 ↓',             desc: '发送 VK_DOWN' },
   C:     { tag: '→',      title: 'C · 方向 →',             desc: '发送 VK_RIGHT' },
   V:     { tag: '实时麦', title: 'V · 实时麦克风流',       desc: '配合 VB-Cable 实时无线开麦' },
+  N:     { tag: '拒绝',   title: 'N · AI 审核一键拒绝',    desc: '发送 Esc 拒绝或取消当前 AI 审核弹窗' },
   M:     { tag: '切ASR',  title: 'M · 切换离线 / 云端语音',desc: '在本机 SenseVoice 与云端硅基流动 ASR 间切换' },
   SPACE: { tag: '对讲',   title: 'Space · 按住对讲说话',   desc: '按住说话、松手识别粘贴上屏' }
 };
@@ -1727,7 +1731,9 @@ async function testPresetObj(p, btnEl) {
         ? ('测试成功：已切换到 ' + info.detail)
         : (payload.type === 'text'
             ? ('已复制到剪贴板测试：' + info.detail + '（测试模式不自动回车，防重复触发）')
-            : ('已发送：' + info.detail + '（需在目标窗口/输入框触发可见效果）'));
+            : (d.message && d.message !== 'ok'
+                ? ('测试成功：' + d.message)
+                : ('已发送：' + info.detail + '（需在目标窗口/输入框触发可见效果）')));
       if (btnEl) {
         if (btnEl._t) clearTimeout(btnEl._t);
         btnEl.textContent = '已发✓';
@@ -2672,8 +2678,31 @@ KEY_ACTION_MAP = {
     "vol_mute": (VK_VOLUME_MUTE, 0),
 }
 
-ALLOWED_SEMANTIC_KEYS = set(KEY_ACTION_MAP.keys()) | {"clear_input"}
+ALLOWED_SEMANTIC_KEYS = set(KEY_ACTION_MAP.keys()) | {"clear_input", "ai_approve", "ai_reject"}
 ALLOWED_COMBO_MODS = {"primary", "ctrl", "alt", "shift", "meta"}
+
+_WIN_TERMINAL_APPS = {
+    "windowsterminal", "wt", "cmd", "powershell", "pwsh",
+    "wezterm-gui", "alacritty", "mintty", "conhost", "tabby", "hyper",
+}
+
+
+def ai_review_action(approve: bool) -> tuple:
+    """Windows 端一键同意 / 拒绝 AI 审核：终端发 Enter/Esc；IDE 发 Ctrl+Enter / Esc。"""
+    front = (get_frontmost_app() or "").strip().lower()
+    if front.endswith(".exe"):
+        front = front[:-4]
+    if front in _WIN_TERMINAL_APPS:
+        if approve:
+            ok, msg = send_vk(VK_RETURN)
+            return (True, "终端确认 (Enter)") if ok else (False, msg)
+        ok, msg = send_vk(VK_ESCAPE)
+        return (True, "终端取消 (Esc)") if ok else (False, msg)
+    if approve:
+        ok, msg = send_vk(VK_RETURN, VK_CONTROL)
+        return (True, "已发 Ctrl+Enter") if ok else (False, msg)
+    ok, msg = send_vk(VK_ESCAPE)
+    return (True, "已发 Esc") if ok else (False, msg)
 
 
 def execute_custom_action(body: dict) -> tuple:
@@ -2689,6 +2718,10 @@ def execute_custom_action(body: dict) -> tuple:
         return send_win_combo(body.get("mods") or [], str(body.get("key_char") or body.get("key") or ""))
     if kind == "key":
         key_name = str(body.get("key") or body.get("action") or "").strip()
+        if key_name == "ai_approve":
+            return ai_review_action(True)
+        if key_name == "ai_reject":
+            return ai_review_action(False)
         if key_name == "clear_input":
             with INJECT_LOCK:
                 ok, msg = _send_vk_unlocked(ord("A"), VK_CONTROL)
@@ -2941,7 +2974,7 @@ def make_handler(cfg: dict):
                 try:
                     body = json.loads(self._read_body(8192).decode("utf-8"))
                     ok, msg = execute_custom_action(body)
-                    self._send_json(200, {"ok": ok, "error": "" if ok else msg})
+                    self._send_json(200, {"ok": ok, "message": msg if ok else "", "error": "" if ok else msg})
                 except Exception as e:
                     self._send_json(400, {"ok": False, "error": str(e)})
                 return

@@ -19,6 +19,7 @@ import logging.handlers
 import math
 import os
 import queue
+import re
 import secrets
 import socket
 import subprocess
@@ -166,10 +167,14 @@ _AS.AXUIElementSetAttributeValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p, c
 _AS.AXUIElementSetAttributeValue.restype = ctypes.c_int32
 _AS.AXUIElementSetMessagingTimeout.argtypes = [ctypes.c_void_p, ctypes.c_float]
 _AS.AXUIElementSetMessagingTimeout.restype = ctypes.c_int32
+_AS.AXUIElementPerformAction.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+_AS.AXUIElementPerformAction.restype = ctypes.c_int32
 _CF.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
 _CF.CFStringCreateWithCString.restype = ctypes.c_void_p
 _CF.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
 _CF.CFStringGetCString.restype = ctypes.c_bool
+_CF.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
+_CF.CFBooleanGetValue.restype = ctypes.c_bool
 _CF.CFArrayGetCount.argtypes = [ctypes.c_void_p]
 _CF.CFArrayGetCount.restype = ctypes.c_long
 _CF.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
@@ -547,6 +552,10 @@ def execute_custom_action(body: dict) -> tuple:
         key_name = str(body.get("key") or body.get("action") or "").strip()
         if key_name in ("vol_up", "vol_down", "vol_mute"):
             return adjust_volume(key_name)
+        if key_name == "ai_approve":
+            return ai_review_action(True)
+        if key_name == "ai_reject":
+            return ai_review_action(False)
         if key_name == "clear_input":
             with INJECT_LOCK:
                 ok, msg = _send_cg_key_unlocked(0, 0x100000)
@@ -928,6 +937,8 @@ const SEMANTIC_KEYS = {
   undo:        { name: '撤销',       mac: 'Cmd + Z',         win: 'Ctrl + Z' },
   redo:        { name: '重做',       mac: 'Cmd + Shift + Z', win: 'Ctrl + Y' },
   focus_ai:    { name: '聚焦AI对话', mac: 'Cmd + L',         win: 'Ctrl + L' },
+  ai_approve:  { name: 'AI同意审核', mac: '智能点确认/Cmd+↵', win: '智能点确认/Ctrl+↵' },
+  ai_reject:   { name: 'AI拒绝审核', mac: '智能点拒绝/Esc',  win: '智能点拒绝/Esc' },
   interrupt:   { name: '终端中断',   mac: 'Ctrl + C',        win: 'Ctrl + C' },
   close_tab:   { name: '关闭标签',   mac: 'Cmd + W',         win: 'Ctrl + W' },
   new_tab:     { name: '新建标签',   mac: 'Cmd + T',         win: 'Ctrl + T' },
@@ -955,6 +966,7 @@ const SYSTEM_KEYS = {
   E:     { tag: '回车',   title: 'E · 切换自动回车发送',   desc: '在「识别后自动回车」与「手动 OK 确认」间切换' },
   R:     { tag: '清草稿', title: 'R · 清空掌机本地草稿',   desc: '仅清空掌机预览草稿，防误删电脑内容' },
   T:     { tag: '上个App',title: 'T · 切换上一个应用',     desc: '发送 cmd_tab → macOS 映射为 Cmd + Tab' },
+  Y:     { tag: '同意',   title: 'Y · AI 审核一键同意',    desc: '自动点击当前 AI 审核确认按钮（终端发 Enter，IDE 无按钮时兜底 Cmd+Enter）' },
   U:     { tag: '撤销',   title: 'U · 撤销 (Cmd+Z)',       desc: '快速撤回刚粘贴的语音文字' },
   A:     { tag: '静音',   title: 'A · 系统静音切换',       desc: '切换 Mac 静音状态' },
   S:     { tag: '音-',    title: 'S · 音量减小',           desc: '调低 Mac 系统音量' },
@@ -969,6 +981,7 @@ const SYSTEM_KEYS = {
   X:     { tag: '↓',      title: 'X · 方向 ↓',             desc: '发送下方向键' },
   C:     { tag: '→',      title: 'C · 方向 →',             desc: '发送右方向键' },
   V:     { tag: '实时麦', title: 'V · 实时麦克风流',       desc: '配合 BlackHole 2ch 实时无线开麦' },
+  N:     { tag: '拒绝',   title: 'N · AI 审核一键拒绝',    desc: '自动点击当前 AI 审核拒绝/取消按钮（兜底发送 Esc）' },
   M:     { tag: '切ASR',  title: 'M · 切换离线 / 云端语音',desc: '在本机 SenseVoice 与云端硅基流动 ASR 间切换' },
   SPACE: { tag: '对讲',   title: 'Space · 按住对讲说话',   desc: '按住说话、松手识别粘贴上屏' }
 };
@@ -1345,7 +1358,9 @@ async function testPresetObj(p, btnEl) {
         ? ('测试成功：已切换到 ' + info.detail)
         : (payload.type === 'text'
             ? ('已复制到剪贴板测试：' + info.detail + '（测试模式不自动回车，防重复触发）')
-            : ('已发送：' + info.detail + '（需在目标窗口/输入框触发可见效果）'));
+            : (d.message && d.message !== 'ok'
+                ? ('测试成功：' + d.message)
+                : ('已发送：' + info.detail + '（需在目标窗口/输入框触发可见效果）')));
       if (btnEl) {
         if (btnEl._t) clearTimeout(btnEl._t);
         btnEl.textContent = '已发✓';
@@ -2430,6 +2445,379 @@ def _focus_ax_textarea(app_name: str) -> bool:
             _CF.CFRelease(app_el)
 
 
+_TERMINAL_APPS = {
+    "terminal", "iterm2", "iterm", "warp", "ghostty",
+    "alacritty", "kitty", "wezterm", "wezterm-gui", "hyper", "tabby", "rio",
+}
+
+_AI_APPROVE_DENY_WORDS = (
+    "always", "auto", "forever", "never", "delete", "remove", "trash",
+    "close", "quit", "exit", "settings", "preferences", "install", "update",
+    "running", "loading", "processing", "pending", "waiting",
+    "始终", "总是", "永久", "自动", "删除", "移除", "关闭", "退出", "设置",
+    "运行中", "正在", "加载中", "等待",
+)
+
+_AI_APPROVE_TIERS = (
+    (100, (
+        "submit", "提交",
+        "allow once", "allow this", "allow this command", "allow for this chat",
+        "approve once", "yes, proceed", "allow", "approve", "proceed",
+        "run command", "run",
+        "是，仅允许本次", "允许一次", "允许本次", "仅允许", "仅此一次", "允许此命令", "允许运行", "允许",
+        "同意", "批准", "运行命令", "运行", "执行",
+    )),
+    (85, (
+        "accept all", "accept changes", "accept", "keep all", "keep",
+        "apply", "confirm", "全部接受", "接受", "保留", "应用", "确认",
+    )),
+    (70, (
+        "continue", "yes", "ok", "继续", "确定",
+    )),
+)
+
+_AI_REJECT_TIERS = (
+    (100, (
+        "reject all", "reject", "deny", "decline", "disallow",
+        "don't allow", "do not allow", "全部拒绝", "拒绝此命令", "拒绝", "不允许", "不同意",
+    )),
+    (95, (
+        "skip", "跳过",
+    )),
+    (85, (
+        "discard", "cancel", "no", "放弃", "取消", "否",
+    )),
+)
+
+_SHORTCUT_HINT_RE = re.compile(r"[\(\[（【][^)\]）】]{1,20}[\)\]）】]|[⌘⌥⌃⇧⏎↩↵⌅]+|\b(?:cmd|ctrl|alt|opt|shift|enter|return|esc)\b", re.I)
+_LEADING_NUM_RE = re.compile(r"^\s*(?:[\(\[]?\d+[\)\]\.、:\-\s]+)")
+
+
+def _normalize_btn_text(raw: str) -> str:
+    s = _LEADING_NUM_RE.sub("", raw or "")
+    s = _SHORTCUT_HINT_RE.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).strip().lower()
+    return s
+
+
+def _score_review_button(raw_label: str, approve: bool) -> int:
+    """对候选按钮文案打分；返回 0 表示不匹配或命中安全黑名单。"""
+    norm = _normalize_btn_text(raw_label)
+    if not norm or len(norm) > 36:
+        return 0
+    if any(bad in norm for bad in _AI_APPROVE_DENY_WORDS):
+        return 0
+    tiers = _AI_APPROVE_TIERS if approve else _AI_REJECT_TIERS
+    for score, words in tiers:
+        for w in words:
+            if norm == w:
+                return score + 10
+            if w.isascii() and norm.startswith(w + " "):
+                return score
+    return 0
+
+
+def _get_frontmost_app_and_pid() -> tuple:
+    """实时获取当前前台应用的 (英文名, pid)，耗时约 9ms。"""
+    name = ""
+    pid = None
+    try:
+        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, timeout=1.5).stdout.strip()
+        if asn:
+            info = subprocess.run(
+                ["lsappinfo", "info", "-only", "pid", "-only", "bundlepath", "-only", "name", asn],
+                capture_output=True, text=True, timeout=1.5,
+            ).stdout
+            disp_name = ""
+            for line in info.splitlines():
+                if "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                kl = k.strip().lower()
+                v = v.strip().strip('"').strip()
+                if "pid" in kl and v.isdigit():
+                    pid = int(v)
+                elif "bundlepath" in kl and v.endswith(".app"):
+                    name = Path(v).stem
+                elif "name" in kl and v and not disp_name:
+                    disp_name = v
+            if not name:
+                name = disp_name
+    except Exception:
+        pass
+    if not name:
+        name = get_frontmost_app(use_cache=False)
+    return name, pid
+
+
+_AI_IDE_PROCESS_NAMES = ("Antigravity", "Codex", "ChatGPT", "Claude", "Cursor", "Visual Studio Code", "Code", "Windsurf", "Trae", "Zed")
+
+
+def _is_focused_in_ide_terminal(pid: int) -> bool:
+    """检测当前焦点是否位于 IDE 内置终端（如 VS Code / Cursor / Antigravity 底部终端跑 Codex/Claude CLI）。"""
+    if not pid or not is_ax_trusted():
+        return False
+    app_el = None
+    foc = None
+    try:
+        app_el = _AS.AXUIElementCreateApplication(pid)
+        if not app_el:
+            return False
+        _AS.AXUIElementSetMessagingTimeout(app_el, ctypes.c_float(0.15))
+        out = ctypes.c_void_p()
+        k_foc = _CF.CFStringCreateWithCString(None, b"AXFocusedUIElement", 0x08000100)
+        err = _AS.AXUIElementCopyAttributeValue(app_el, k_foc, ctypes.byref(out))
+        _CF.CFRelease(k_foc)
+        if err != 0 or not out.value:
+            return False
+        foc = out.value
+        for attr in (b"AXDescription", b"AXTitle", b"AXHelp"):
+            o2 = ctypes.c_void_p()
+            k = _CF.CFStringCreateWithCString(None, attr, 0x08000100)
+            e2 = _AS.AXUIElementCopyAttributeValue(foc, k, ctypes.byref(o2))
+            _CF.CFRelease(k)
+            if e2 == 0 and o2.value:
+                buf = ctypes.create_string_buffer(256)
+                s = buf.value.decode("utf-8", "ignore").lower() if _CF.CFStringGetCString(o2.value, buf, 256, 0x08000100) else ""
+                _CF.CFRelease(o2.value)
+                if "terminal" in s or "终端" in s or "xterm" in s:
+                    return True
+        return False
+    except Exception:
+        return False
+    finally:
+        if foc:
+            _CF.CFRelease(foc)
+        if app_el:
+            _CF.CFRelease(app_el)
+
+
+def _find_running_ide_pids(exclude_pid: int = None) -> list:
+    """查找当前正在运行的常见 AI IDE 进程 (name, pid)，用于当前前台非 IDE 时隔空点审核。"""
+    found = []
+    seen_pids = set()
+    if exclude_pid:
+        seen_pids.add(exclude_pid)
+    try:
+        ps = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True, timeout=1.5).stdout
+        for ide in _AI_IDE_PROCESS_NAMES:
+            needle = f"/{ide}.app/Contents/MacOS/"
+            for line in ps.splitlines():
+                if needle in line and "Helper" not in line and "Crashpad" not in line:
+                    parts = line.strip().split(None, 1)
+                    if parts and parts[0].isdigit():
+                        p = int(parts[0])
+                        if p not in seen_pids:
+                            seen_pids.add(p)
+                            found.append((ide, p))
+                        break
+    except Exception:
+        pass
+    return found
+
+
+def _click_ax_review_button(pid: int, approve: bool, app_name: str = "") -> tuple:
+    """通过 macOS Accessibility 在指定进程窗口内查找 AI 审核按钮并直接 AXPress 点击。"""
+    if not pid or not is_ax_trusted():
+        return False, ""
+
+    app_el = None
+    best_btn = None
+    best_score = 0
+    best_label = ""
+    owned = []
+
+    def cfstr(s: str):
+        return _CF.CFStringCreateWithCString(None, s.encode("utf-8"), 0x08000100)
+
+    def py_str(ref) -> str:
+        if not ref:
+            return ""
+        buf = ctypes.create_string_buffer(256)
+        return buf.value.decode("utf-8", "ignore") if _CF.CFStringGetCString(ref, buf, 256, 0x08000100) else ""
+
+    def get_attr(el, name: str):
+        out = ctypes.c_void_p()
+        k = cfstr(name)
+        err = _AS.AXUIElementCopyAttributeValue(el, k, ctypes.byref(out))
+        _CF.CFRelease(k)
+        return out.value if err == 0 and out.value else None
+
+    def get_btn_label(el) -> str:
+        for attr in ("AXTitle", "AXDescription", "AXHelp"):
+            ref = get_attr(el, attr)
+            s = py_str(ref).strip()
+            if ref:
+                _CF.CFRelease(ref)
+            if s:
+                return s
+        # 递归 3 层提取 Electron/React 按钮内部嵌套的 <div><span> 文本
+        parts = []
+        sub_q = [(el, 0)]
+        sub_seen = 0
+        while sub_q and sub_seen < 24 and len(parts) < 4:
+            node, sd = sub_q.pop(0)
+            sub_seen += 1
+            ch = get_attr(node, "AXChildren")
+            if not ch:
+                continue
+            owned.append(ch)
+            cnt = min(_CF.CFArrayGetCount(ch), 12)
+            for i in range(cnt):
+                c = _CF.CFArrayGetValueAtIndex(ch, i)
+                if not c:
+                    continue
+                got = ""
+                for attr in ("AXValue", "AXTitle", "AXDescription"):
+                    ref = get_attr(c, attr)
+                    s = py_str(ref).strip()
+                    if ref:
+                        _CF.CFRelease(ref)
+                    if s:
+                        got = s
+                        break
+                if got:
+                    parts.append(got)
+                elif sd < 3:
+                    sub_q.append((c, sd + 1))
+        return " ".join(parts)
+
+    try:
+        app_el = _AS.AXUIElementCreateApplication(pid)
+        if not app_el:
+            return False, ""
+        _AS.AXUIElementSetMessagingTimeout(app_el, ctypes.c_float(0.3))
+        k_man = cfstr("AXManualAccessibility")
+        _AS.AXUIElementSetAttributeValue(app_el, k_man, _kCFBooleanTrue)
+        _CF.CFRelease(k_man)
+
+        root_win = get_attr(app_el, "AXFocusedWindow")
+        if root_win:
+            owned.append(root_win)
+        else:
+            wins = get_attr(app_el, "AXWindows")
+            if wins:
+                owned.append(wins)
+                if _CF.CFArrayGetCount(wins) > 0:
+                    root_win = _CF.CFArrayGetValueAtIndex(wins, 0)
+        if not root_win:
+            return False, ""
+
+        wtitle_ref = get_attr(root_win, "AXTitle")
+        wtitle = py_str(wtitle_ref)
+        if wtitle_ref:
+            _CF.CFRelease(wtitle_ref)
+        # 跳过本工具自己的网页设置控制台，避免浪费时间或误匹配
+        if "Cardputer Vibe Remote" in wtitle:
+            return False, ""
+
+        deadline = time.monotonic() + 1.2
+        q = [(root_win, 0)]
+        visited = 0
+        seen_labels = []
+        while q and visited < 10000 and time.monotonic() < deadline:
+            el, d = q.pop(0)
+            visited += 1
+            role_ref = get_attr(el, "AXRole")
+            role = py_str(role_ref)
+            if role_ref:
+                _CF.CFRelease(role_ref)
+
+            if role in ("AXButton", "AXMenuButton", "AXPopUpButton", "AXRadioButton", "AXMenuItem"):
+                en_ref = get_attr(el, "AXEnabled")
+                enabled = True
+                if en_ref:
+                    enabled = bool(_CF.CFBooleanGetValue(en_ref))
+                    _CF.CFRelease(en_ref)
+                if enabled:
+                    lbl = get_btn_label(el)
+                    if lbl:
+                        seen_labels.append(lbl[:24])
+                    sc = _score_review_button(lbl, approve)
+                    # 子节点倒序遍历，越靠后/越新的浮层和底部审核卡片越先命中，高优先级直接采用
+                    if sc > best_score:
+                        if best_btn:
+                            _CF.CFRelease(best_btn)
+                        best_btn = _CF.CFRetain(el)
+                        best_score = sc
+                        best_label = lbl
+                        if best_score >= 110:
+                            break
+                continue
+
+            if d < 45:
+                ch = get_attr(el, "AXChildren")
+                if ch:
+                    owned.append(ch)
+                    cnt = min(_CF.CFArrayGetCount(ch), 80)
+                    for i in range(cnt - 1, -1, -1):
+                        child = _CF.CFArrayGetValueAtIndex(ch, i)
+                        if child:
+                            q.append((child, d + 1))
+
+        if best_btn:
+            k_press = cfstr("AXPress")
+            err = _AS.AXUIElementPerformAction(best_btn, k_press)
+            _CF.CFRelease(k_press)
+            if err == 0:
+                short_lbl = re.sub(r"\s+", " ", best_label).strip()[:16]
+                return True, f"已点击: {short_lbl}"
+            _LOG.info("[AI审核] AXPress 失败 app=%s err=%s label=%r", app_name, err, best_label)
+        else:
+            _LOG.info("[AI审核] 未命中(%s) app=%s win=%r visited=%d btns=%d tail=%s",
+                      "同意" if approve else "拒绝", app_name, wtitle[:24], visited, len(seen_labels), seen_labels[-15:])
+        return False, ""
+    except Exception:
+        return False, ""
+    finally:
+        if best_btn:
+            _CF.CFRelease(best_btn)
+        for ref in owned:
+            _CF.CFRelease(ref)
+        if app_el:
+            _CF.CFRelease(app_el)
+
+
+def ai_review_action(approve: bool) -> tuple:
+    """智能一键同意 / 拒绝 AI 审核：
+    - 终端（Claude Code / Codex 等）：Enter / Esc；
+    - IDE / 桌面 AI（Antigravity / Cursor / VS Code / Windsurf 等）：优先 AX 精准点击审核按钮（提交/Submit/跳过/Allow/Run 等，支持跨窗口隔空点击），未命中兜底 Cmd+Enter / Esc。
+    """
+    app_name, pid = _get_frontmost_app_and_pid()
+    app_l = app_name.lower()
+    if app_l in _TERMINAL_APPS or (pid and _is_focused_in_ide_terminal(pid)):
+        if approve:
+            ok, msg = send_cg_key(36, 0)
+            _LOG.info("[AI审核] 终端确认 (%s) -> Enter", app_name)
+            return (True, "终端确认 (Enter)") if ok else (False, msg)
+        ok, msg = send_cg_key(53, 0)
+        _LOG.info("[AI审核] 终端取消 (%s) -> Esc", app_name)
+        return (True, "终端取消 (Esc)") if ok else (False, msg)
+
+    if pid:
+        clicked, label_msg = _click_ax_review_button(pid, approve, app_name=app_name)
+        if clicked:
+            _LOG.info("[AI审核] %s (%s) -> %s", "同意" if approve else "拒绝", app_name, label_msg)
+            return True, label_msg
+
+    # 若前台是浏览器/微信等非 AI 应用窗口，才自动扫描正在运行的 AI IDE 窗口实现隔空点审核；
+    # 若前台本身已是 AI 应用（如 Codex/ChatGPT），直接快速走快捷键兜底，避免多耗 1 秒扫别的窗口
+    is_front_ai = any(ide.lower() in app_l for ide in _AI_IDE_PROCESS_NAMES)
+    if not is_front_ai:
+        for ide_name, ide_pid in _find_running_ide_pids(exclude_pid=pid):
+            clicked, label_msg = _click_ax_review_button(ide_pid, approve, app_name=ide_name)
+            if clicked:
+                _LOG.info("[AI审核] 隔空%s (%s) -> %s", "同意" if approve else "拒绝", ide_name, label_msg)
+                return True, label_msg
+
+    # 兜底通用快捷键：同意 Cmd+Enter，拒绝 Esc
+    if approve:
+        ok, msg = send_cg_key(36, 0x100000)
+        return (True, "已发 Cmd+Enter") if ok else (False, msg)
+    ok, msg = send_cg_key(53, 0)
+    return (True, "已发 Esc") if ok else (False, msg)
+
+
 _LAST_SWITCH_APP = ""
 _LAST_SWITCH_AT = 0.0
 
@@ -2624,7 +3012,7 @@ def _mask_key(key: str) -> str:
     return f"{k[:3]}****{k[-4:]}"
 
 
-ALLOWED_SEMANTIC_KEYS = set(KEY_MAP.keys()) | {"clear_input", "vol_up", "vol_down", "vol_mute"}
+ALLOWED_SEMANTIC_KEYS = set(KEY_MAP.keys()) | {"clear_input", "vol_up", "vol_down", "vol_mute", "ai_approve", "ai_reject"}
 ALLOWED_COMBO_MODS = {"primary", "ctrl", "alt", "shift", "meta"}
 
 
@@ -2859,7 +3247,7 @@ def make_handler(cfg: dict):
                 try:
                     body = json.loads(self._read_body(8192).decode("utf-8"))
                     ok, msg = execute_custom_action(body)
-                    self._send_json(200, {"ok": ok, "error": "" if ok else msg})
+                    self._send_json(200, {"ok": ok, "message": msg if ok else "", "error": "" if ok else msg})
                 except Exception as e:
                     self._send_json(400, {"ok": False, "error": str(e)})
                 return
