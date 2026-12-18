@@ -2451,10 +2451,12 @@ _TERMINAL_APPS = {
 }
 
 _AI_APPROVE_DENY_WORDS = (
-    "always", "auto", "forever", "never", "delete", "remove", "trash",
+    "always", "auto", "forever", "never", "don't ask", "do not ask", "remember",
+    "delete", "remove", "trash", "overwrite", "reset",
     "close", "quit", "exit", "settings", "preferences", "install", "update",
     "running", "loading", "processing", "pending", "waiting",
-    "始终", "总是", "永久", "自动", "删除", "移除", "关闭", "退出", "设置",
+    "始终", "总是", "永久", "自动", "不再询问", "记住", "覆盖", "重置",
+    "删除", "移除", "关闭", "退出", "设置",
     "运行中", "正在", "加载中", "等待",
 )
 
@@ -2806,44 +2808,52 @@ def _click_ax_review_button(pid: int, approve: bool, app_name: str = "") -> tupl
             _CF.CFRelease(app_el)
 
 
+_REVIEW_LOCK = threading.Lock()
+
+
 def ai_review_action(approve: bool) -> tuple:
     """智能一键同意 / 拒绝 AI 审核：
     - 终端（Claude Code / Codex 等）：Enter / Esc；
     - IDE / 桌面 AI（Antigravity / Cursor / VS Code / Windsurf 等）：优先 AX 精准点击审核按钮（提交/Submit/跳过/Allow/Run 等，支持跨窗口隔空点击），未命中兜底 Cmd+Enter / Esc。
     """
-    app_name, pid = _get_frontmost_app_and_pid()
-    app_l = app_name.lower()
-    if app_l in _TERMINAL_APPS or (pid and _is_focused_in_ide_terminal(pid)):
-        if approve:
-            ok, msg = send_cg_key(36, 0)
-            _LOG.info("[AI审核] 终端确认 (%s) -> Enter", app_name)
-            return (True, "终端确认 (Enter)") if ok else (False, msg)
-        ok, msg = send_cg_key(53, 0)
-        _LOG.info("[AI审核] 终端取消 (%s) -> Esc", app_name)
-        return (True, "终端取消 (Esc)") if ok else (False, msg)
+    if not _REVIEW_LOCK.acquire(blocking=False):
+        return True, "审核处理中..."
+    try:
+        app_name, pid = _get_frontmost_app_and_pid()
+        app_l = app_name.lower()
+        if app_l in _TERMINAL_APPS or (pid and _is_focused_in_ide_terminal(pid)):
+            if approve:
+                ok, msg = send_cg_key(36, 0)
+                _LOG.info("[AI审核] 终端确认 (%s) -> Enter", app_name)
+                return (True, "终端确认 (Enter)") if ok else (False, msg)
+            ok, msg = send_cg_key(53, 0)
+            _LOG.info("[AI审核] 终端取消 (%s) -> Esc", app_name)
+            return (True, "终端取消 (Esc)") if ok else (False, msg)
 
-    if pid:
-        clicked, label_msg = _click_ax_review_button(pid, approve, app_name=app_name)
-        if clicked:
-            _LOG.info("[AI审核] %s (%s) -> %s", "同意" if approve else "拒绝", app_name, label_msg)
-            return True, label_msg
-
-    # 若前台是浏览器/微信等非 AI 应用窗口，才自动扫描正在运行的 AI IDE 窗口实现隔空点审核；
-    # 若前台本身已是 AI 应用（如 Codex/ChatGPT），直接快速走快捷键兜底，避免多耗 1 秒扫别的窗口
-    is_front_ai = any(ide.lower() in app_l for ide in _AI_IDE_PROCESS_NAMES)
-    if not is_front_ai:
-        for ide_name, ide_pid in _find_running_ide_pids(exclude_pid=pid):
-            clicked, label_msg = _click_ax_review_button(ide_pid, approve, app_name=ide_name)
+        if pid:
+            clicked, label_msg = _click_ax_review_button(pid, approve, app_name=app_name)
             if clicked:
-                _LOG.info("[AI审核] 隔空%s (%s) -> %s", "同意" if approve else "拒绝", ide_name, label_msg)
+                _LOG.info("[AI审核] %s (%s) -> %s", "同意" if approve else "拒绝", app_name, label_msg)
                 return True, label_msg
 
-    # 兜底通用快捷键：同意 Cmd+Enter，拒绝 Esc
-    if approve:
-        ok, msg = send_cg_key(36, 0x100000)
-        return (True, "已发 Cmd+Enter") if ok else (False, msg)
-    ok, msg = send_cg_key(53, 0)
-    return (True, "已发 Esc") if ok else (False, msg)
+        # 若前台是浏览器/微信等非 AI 应用窗口，才自动扫描正在运行的 AI IDE 窗口实现隔空点审核；
+        # 若前台本身已是 AI 应用（如 Codex/ChatGPT），直接快速走快捷键兜底，避免多耗 1 秒扫别的窗口
+        is_front_ai = any(ide.lower() in app_l for ide in _AI_IDE_PROCESS_NAMES)
+        if not is_front_ai:
+            for ide_name, ide_pid in _find_running_ide_pids(exclude_pid=pid):
+                clicked, label_msg = _click_ax_review_button(ide_pid, approve, app_name=ide_name)
+                if clicked:
+                    _LOG.info("[AI审核] 隔空%s (%s) -> %s", "同意" if approve else "拒绝", ide_name, label_msg)
+                    return True, label_msg
+
+        # 兜底通用快捷键：同意 Cmd+Enter，拒绝 Esc
+        if approve:
+            ok, msg = send_cg_key(36, 0x100000)
+            return (True, "已发 Cmd+Enter") if ok else (False, msg)
+        ok, msg = send_cg_key(53, 0)
+        return (True, "已发 Esc") if ok else (False, msg)
+    finally:
+        _REVIEW_LOCK.release()
 
 
 _LAST_SWITCH_APP = ""

@@ -2695,6 +2695,7 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public class WinFg {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
@@ -2702,6 +2703,7 @@ public class WinFg {
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
 }
 "@
+[void][WinFg]::SetProcessDPIAware()
 function Click-UiaEl($el) {
   if ($null -eq $el) { return $false }
   $pat = $null
@@ -2744,7 +2746,7 @@ if ($null -ne $foc) {
   }
 }
 
-$deny = @('always','auto','forever','never','delete','remove','trash','close','quit','exit','settings','preferences','install','update','running','loading','processing','pending','waiting','始终','总是','永久','自动','删除','移除','关闭','退出','设置','运行中','正在','加载中','等待')
+$deny = @('always','auto','forever','never',"don't ask",'do not ask','remember','delete','remove','trash','overwrite','reset','close','quit','exit','settings','preferences','install','update','running','loading','processing','pending','waiting','始终','总是','永久','自动','不再询问','记住','覆盖','重置','删除','移除','关闭','退出','设置','运行中','正在','加载中','等待')
 $tiersApprove = @(
   @{ s=100; w=@('submit','提交','allow once','allow this','allow this command','allow for this chat','approve once','yes, proceed','allow','approve','proceed','run command','run','是，仅允许本次','允许一次','允许本次','仅允许','仅此一次','允许此命令','允许运行','允许','同意','批准','运行命令','运行','执行') },
   @{ s=85;  w=@('accept all','accept changes','accept','keep all','keep','apply','confirm','全部接受','接受','保留','应用','确认') },
@@ -2869,36 +2871,44 @@ def _win_uia_click_review_button(approve: bool) -> tuple:
     return "none", ""
 
 
+_REVIEW_LOCK = threading.Lock()
+
+
 def ai_review_action(approve: bool) -> tuple:
     """Windows 端一键同意 / 拒绝 AI 审核：
     - 独立终端 / IDE 内置终端：发 Enter / Esc；
     - IDE / 桌面 AI（Antigravity / Cursor / VS Code / Windsurf / Claude 等）：优先原生 UIA 点击审核按钮，未命中兜底 Ctrl+Enter / Esc。
     """
-    front = (get_frontmost_app() or "").strip().lower()
-    if front.endswith(".exe"):
-        front = front[:-4]
-    if front in _WIN_TERMINAL_APPS:
-        if approve:
-            ok, msg = send_vk(VK_RETURN)
-            return (True, "终端确认 (Enter)") if ok else (False, msg)
-        ok, msg = send_vk(VK_ESCAPE)
-        return (True, "终端取消 (Esc)") if ok else (False, msg)
+    if not _REVIEW_LOCK.acquire(blocking=False):
+        return True, "审核处理中..."
+    try:
+        front = (get_frontmost_app() or "").strip().lower()
+        if front.endswith(".exe"):
+            front = front[:-4]
+        if front in _WIN_TERMINAL_APPS:
+            if approve:
+                ok, msg = send_vk(VK_RETURN)
+                return (True, "终端确认 (Enter)") if ok else (False, msg)
+            ok, msg = send_vk(VK_ESCAPE)
+            return (True, "终端取消 (Esc)") if ok else (False, msg)
 
-    status, label = _win_uia_click_review_button(approve)
-    if status == "terminal":
-        if approve:
-            ok, msg = send_vk(VK_RETURN)
-            return (True, "终端确认 (Enter)") if ok else (False, msg)
-        ok, msg = send_vk(VK_ESCAPE)
-        return (True, "终端取消 (Esc)") if ok else (False, msg)
-    if status == "clicked" and label:
-        return True, f"已点击: {label}"
+        status, label = _win_uia_click_review_button(approve)
+        if status == "terminal":
+            if approve:
+                ok, msg = send_vk(VK_RETURN)
+                return (True, "终端确认 (Enter)") if ok else (False, msg)
+            ok, msg = send_vk(VK_ESCAPE)
+            return (True, "终端取消 (Esc)") if ok else (False, msg)
+        if status == "clicked" and label:
+            return True, f"已点击: {label}"
 
-    if approve:
-        ok, msg = send_vk(VK_RETURN, VK_CONTROL)
-        return (True, "已发 Ctrl+Enter") if ok else (False, msg)
-    ok, msg = send_vk(VK_ESCAPE)
-    return (True, "已发 Esc") if ok else (False, msg)
+        if approve:
+            ok, msg = send_vk(VK_RETURN, VK_CONTROL)
+            return (True, "已发 Ctrl+Enter") if ok else (False, msg)
+        ok, msg = send_vk(VK_ESCAPE)
+        return (True, "已发 Esc") if ok else (False, msg)
+    finally:
+        _REVIEW_LOCK.release()
 
 
 def execute_custom_action(body: dict) -> tuple:
