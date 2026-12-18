@@ -2696,8 +2696,37 @@ using System;
 using System.Runtime.InteropServices;
 public class WinFg {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
 }
 "@
+function Click-UiaEl($el) {
+  if ($null -eq $el) { return $false }
+  $pat = $null
+  if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {
+    $pat.Invoke()
+    return $true
+  }
+  $rect = $el.Current.BoundingRectangle
+  if ($rect.Width -gt 2 -and $rect.Height -gt 2 -and -not [double]::IsInfinity($rect.X)) {
+    $cx = [int]($rect.X + $rect.Width / 2.0)
+    $cy = [int]($rect.Y + $rect.Height / 2.0)
+    $old = New-Object WinFg+POINT
+    [void][WinFg]::GetCursorPos([ref]$old)
+    [void][WinFg]::SetCursorPos($cx, $cy)
+    Start-Sleep -Milliseconds 25
+    [WinFg]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 20
+    [WinFg]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 25
+    [void][WinFg]::SetCursorPos($old.X, $old.Y)
+    return $true
+  }
+  return $false
+}
+
 $hwnd = [WinFg]::GetForegroundWindow()
 if ($hwnd -eq [IntPtr]::Zero) { exit 0 }
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
@@ -2736,12 +2765,19 @@ $btns = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
 $bestEl = $null
 $bestScore = 0
 $bestLabel = ''
+$disabledSubmitEl = $null
+$disabledSubmitLabel = ''
+$recOptionEl = $null
 
 for ($i = $btns.Count - 1; $i -ge 0; $i--) {
   $el = $btns[$i]
-  if (-not $el.Current.IsEnabled -or $el.Current.IsOffscreen) { continue }
+  if ($el.Current.IsOffscreen) { continue }
   $raw = [string]$el.Current.Name
   if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+  $lowRaw = $raw.ToLower()
+  if ($Mode -eq 'approve' -and $null -eq $recOptionEl -and ($lowRaw.Contains('recommended') -or $raw.Contains('推荐'))) {
+    if ($el.Current.IsEnabled) { $recOptionEl = $el }
+  }
   $norm = $raw -replace '^\s*(?:[\(\[]?\d+[\)\]\.、:\-\s]+)', ''
   $norm = $norm -replace '[\(\[（【][^)\]）】]{1,20}[\)\]）】]|[⌘⌥⌃⇧⏎↩↵⌅]+|\b(?:cmd|ctrl|alt|opt|shift|enter|return|esc)\b', ' '
   $norm = ($norm -replace '\s+', ' ').Trim().ToLower()
@@ -2758,18 +2794,54 @@ for ($i = $btns.Count - 1; $i -ge 0; $i--) {
     }
     if ($sc -gt 0) { break }
   }
-  if ($sc -gt $bestScore) {
-    $bestScore = $sc
-    $bestEl = $el
-    $bestLabel = ($raw -replace '\s+', ' ').Trim()
-    if ($bestScore -ge 110) { break }
+  if ($sc -gt 0) {
+    if (-not $el.Current.IsEnabled) {
+      if ($Mode -eq 'approve' -and ($norm -eq 'submit' -or $norm -eq '提交') -and $null -eq $disabledSubmitEl) {
+        $disabledSubmitEl = $el
+        $disabledSubmitLabel = ($raw -replace '\s+', ' ').Trim()
+      }
+      continue
+    }
+    if ($sc -gt $bestScore) {
+      $bestScore = $sc
+      $bestEl = $el
+      $bestLabel = ($raw -replace '\s+', ' ').Trim()
+      if ($bestScore -ge 110) { break }
+    }
+  }
+}
+
+# 多选题弹窗场景：若「提交」按钮因未选选项处于禁用态，先自动点选 (Recommended)/推荐 项，再点提交
+if ($null -eq $bestEl -and $null -ne $disabledSubmitEl) {
+  if ($null -eq $recOptionEl) {
+    $allCond = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false
+    )
+    $allEls = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $allCond)
+    for ($j = $allEls.Count - 1; $j -ge 0; $j--) {
+      $ae = $allEls[$j]
+      $an = [string]$ae.Current.Name
+      if ([string]::IsNullOrWhiteSpace($an)) { continue }
+      $al = $an.ToLower()
+      if ($al.Contains('(recommended)') -or $an.Contains('推荐')) {
+        $recOptionEl = $ae
+        break
+      }
+    }
+  }
+  if ($null -ne $recOptionEl) {
+    [void](Click-UiaEl $recOptionEl)
+    Start-Sleep -Milliseconds 140
+    if (Click-UiaEl $disabledSubmitEl) {
+      $short = if ($disabledSubmitLabel.Length -gt 14) { $disabledSubmitLabel.Substring(0, 14) } else { $disabledSubmitLabel }
+      Write-Output ('__CLICKED__:推荐+' + $short)
+      exit 0
+    }
   }
 }
 
 if ($null -ne $bestEl) {
-  $pat = $null
-  if ($bestEl.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {
-    $pat.Invoke()
+  if (Click-UiaEl $bestEl) {
     $short = if ($bestLabel.Length -gt 16) { $bestLabel.Substring(0, 16) } else { $bestLabel }
     Write-Output ('__CLICKED__:' + $short)
   }
@@ -2778,14 +2850,14 @@ if ($null -ne $bestEl) {
 
 
 def _win_uia_click_review_button(approve: bool) -> tuple:
-    """零依赖调用 Windows 原生 UIAutomationClient 查找并点击前台窗口中的 AI 审核按钮（隐藏窗口运行，限时 1.6s）。"""
+    """零依赖调用 Windows 原生 UIAutomationClient 查找并点击前台窗口中的 AI 审核按钮（隐藏窗口运行，限时 3.5s）。"""
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         env = dict(os.environ)
         env["VIBE_REVIEW_MODE"] = "approve" if approve else "reject"
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", _WIN_UIA_REVIEW_PS],
-            capture_output=True, text=True, timeout=1.6, creationflags=flags, env=env,
+            capture_output=True, text=True, timeout=3.5, creationflags=flags, env=env,
         )
         out = (proc.stdout or "").strip()
         if out == "__TERMINAL__":

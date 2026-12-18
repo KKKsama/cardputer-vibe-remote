@@ -2715,6 +2715,9 @@ def _click_ax_review_button(pid: int, approve: bool, app_name: str = "") -> tupl
         q = [(root_win, 0)]
         visited = 0
         seen_labels = []
+        disabled_submit_btn = None
+        disabled_submit_lbl = ""
+        rec_option_btn = None
         while q and visited < 10000 and time.monotonic() < deadline:
             el, d = q.pop(0)
             visited += 1
@@ -2729,20 +2732,30 @@ def _click_ax_review_button(pid: int, approve: bool, app_name: str = "") -> tupl
                 if en_ref:
                     enabled = bool(_CF.CFBooleanGetValue(en_ref))
                     _CF.CFRelease(en_ref)
-                if enabled:
-                    lbl = get_btn_label(el)
-                    if lbl:
-                        seen_labels.append(lbl[:24])
-                    sc = _score_review_button(lbl, approve)
-                    # 子节点倒序遍历，越靠后/越新的浮层和底部审核卡片越先命中，高优先级直接采用
-                    if sc > best_score:
-                        if best_btn:
-                            _CF.CFRelease(best_btn)
-                        best_btn = _CF.CFRetain(el)
-                        best_score = sc
-                        best_label = lbl
-                        if best_score >= 110:
-                            break
+                lbl = get_btn_label(el)
+                if approve and enabled and not rec_option_btn and lbl:
+                    ll = lbl.lower()
+                    if "(recommended)" in ll or "recommended" in ll or "推荐" in lbl:
+                        rec_option_btn = _CF.CFRetain(el)
+                if not enabled:
+                    if approve and not disabled_submit_btn and lbl:
+                        norm_l = _normalize_btn_text(lbl)
+                        if norm_l in ("submit", "提交"):
+                            disabled_submit_btn = _CF.CFRetain(el)
+                            disabled_submit_lbl = lbl
+                    continue
+                if lbl:
+                    seen_labels.append(lbl[:24])
+                sc = _score_review_button(lbl, approve)
+                # 子节点倒序遍历，越靠后/越新的浮层和底部审核卡片越先命中，高优先级直接采用
+                if sc > best_score:
+                    if best_btn:
+                        _CF.CFRelease(best_btn)
+                    best_btn = _CF.CFRetain(el)
+                    best_score = sc
+                    best_label = lbl
+                    if best_score >= 110:
+                        break
                 continue
 
             if d < 45:
@@ -2754,6 +2767,17 @@ def _click_ax_review_button(pid: int, approve: bool, app_name: str = "") -> tupl
                         child = _CF.CFArrayGetValueAtIndex(ch, i)
                         if child:
                             q.append((child, d + 1))
+
+        # 多选题卡片：若「提交」因未选选项处于禁用态，自动先点 (Recommended)/推荐 项，再点提交
+        if not best_btn and disabled_submit_btn and rec_option_btn:
+            k_press = cfstr("AXPress")
+            _AS.AXUIElementPerformAction(rec_option_btn, k_press)
+            time.sleep(0.12)
+            err = _AS.AXUIElementPerformAction(disabled_submit_btn, k_press)
+            _CF.CFRelease(k_press)
+            if err == 0:
+                short_lbl = re.sub(r"\s+", " ", disabled_submit_lbl).strip()[:12]
+                return True, f"已选推荐+{short_lbl}"
 
         if best_btn:
             k_press = cfstr("AXPress")
@@ -2770,6 +2794,10 @@ def _click_ax_review_button(pid: int, approve: bool, app_name: str = "") -> tupl
     except Exception:
         return False, ""
     finally:
+        if disabled_submit_btn:
+            _CF.CFRelease(disabled_submit_btn)
+        if rec_option_btn:
+            _CF.CFRelease(rec_option_btn)
         if best_btn:
             _CF.CFRelease(best_btn)
         for ref in owned:
