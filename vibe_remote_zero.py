@@ -2354,7 +2354,7 @@ class VibeRemoteApp:
                         else:
                             d.text((cx0 + 26, cy0 + 5), "未配置", font=self.f_sm, fill=(100, 116, 139))
                             d.text((cx0 + 6, cy0 + 24), "电脑网页端可自定义", font=self.f_xs, fill=(71, 85, 105))
-                    self._draw_keycaps(d, [("5-8", "触发"), ("Y", "同意审核"), ("N", "拒绝"), ("9/ESC", "关")])
+                    self._draw_keycaps(d, [("5-8", "触发"), ("Y", "同意审核"), ("N", "拒绝"), ("9/ESC", "关闭")])
                     raw = rgb888_to_rgb565_bytes(img)
                     self.fb.seek(0)
                     self.fb.write(raw)
@@ -2487,7 +2487,7 @@ class VibeRemoteApp:
                 if not self.online:
                     self._draw_keycaps(d, [("Q", "扫码装电脑"), ("L", "搜局域网"), ("ESC", "长按退")])
                 elif self.remote_vmic_ready:
-                    self._draw_keycaps(d, [("Y/N", "审"), ("Tab", "免提"), ("K", "字"), ("9", "宏"), ("V", "麦"), ("L", "切机")])
+                    self._draw_keycaps(d, [("Y/N", "审核"), ("Tab", "免提"), ("K", "打字"), ("9", "宏"), ("V", "开麦"), ("L", "切机")])
                 else:
                     e_lbl = "自动" if self.auto_enter else "手动"
                     self._draw_keycaps(d, [("Y/N", "审核"), ("Tab", "免提"), ("K", "打字"), ("9", "宏"), ("L", "切机"), ("E", e_lbl)])
